@@ -486,10 +486,6 @@ overlay.addEventListener('click', ()=>{
 });
 
 // ---------- Movement ----------
-function atTileCenter(e){
-  return Math.abs(e.x - e.c) < 0.001 && Math.abs(e.y - e.r) < 0.001;
-}
-
 function canMove(c,r,dir,ghostMode){
   const d=DIRS[dir];
   const nc=wrapCol(c+d.x);
@@ -497,40 +493,65 @@ function canMove(c,r,dir,ghostMode){
   return ghostMode ? !isWallForGhost(nc,nr) : !isWall(nc,nr);
 }
 
+// Advance an entity along its current direction by `speed` (tiles/frame).
+// Movement is locked to the grid: when the entity reaches the next tile
+// center it snaps exactly onto it and returns true, so the caller can make a
+// turn/AI decision there. Speed-independent (no fragile float epsilons) and
+// handles horizontal tunnel wrap. This replaces the old atTileCenter() check,
+// which compared position to a stale cell index and almost never fired.
+function advance(p, speed){
+  const d = DIRS[p.dir];
+  if(d.x===0 && d.y===0) return true; // stopped: re-evaluate every frame
+  let reached = false;
+  if(d.x!==0){
+    let after = p.x + d.x*speed;
+    const nextC = d.x>0 ? Math.floor(p.x+1e-9)+1 : Math.ceil(p.x-1e-9)-1;
+    if((d.x>0 && after>=nextC) || (d.x<0 && after<=nextC)){ after = nextC; reached = true; }
+    p.x = after;
+    if(reached) p.y = Math.round(p.y);
+  } else {
+    let after = p.y + d.y*speed;
+    const nextC = d.y>0 ? Math.floor(p.y+1e-9)+1 : Math.ceil(p.y-1e-9)-1;
+    if((d.y>0 && after>=nextC) || (d.y<0 && after<=nextC)){ after = nextC; reached = true; }
+    p.y = after;
+    if(reached) p.x = Math.round(p.x);
+  }
+  if(reached){
+    // Arrived at an integer tile center; resolve tunnel wrap on the x axis.
+    p.c = wrapCol(Math.round(p.x));
+    p.r = Math.round(p.y);
+    p.x = p.c;
+    p.y = p.r;
+  }
+  return reached;
+}
+
 function movePlayer(){
   const p=player;
-  // snap-aligned grid movement
-  if(atTileCenter(p)){
-    p.c=wrapCol(Math.round(p.x)); p.r=Math.round(p.y);
-    p.x=p.c; p.y=p.r;
-    // try to turn toward wanted direction
+  // Move along the grid. reached === true when we land on a tile center.
+  const reached = advance(p, SPEED);
+  if(reached){
+    // Apply the buffered direction as soon as that turn becomes possible.
+    // p.want persists until then, so a key pressed before reaching a junction
+    // (or while blocked by a wall) is remembered and applied when the path opens.
     if(p.want!==p.dir && canMove(p.c,p.r,p.want,false)){
-      p.dir=p.want;
+      p.dir = p.want;
     }
-    // if can't continue, stop
+    // Wall directly ahead -> stop, but keep p.want buffered.
     if(!canMove(p.c,p.r,p.dir,false)){
-      p.dir='none';
+      p.dir = 'none';
     }
-  }
-  const d=DIRS[p.dir];
-  p.x += d.x*SPEED;
-  p.y += d.y*SPEED;
-  // tunnel wrap
-  if(p.x < -0.5){ p.x = COLS-0.5; p.c=COLS-1; }
-  else if(p.x > COLS-0.5){ p.x = -0.5; p.c=0; }
-
-  // mouth animation
-  p.mouth += 0.18*p.mouthDir;
-  if(p.mouth>1){p.mouth=1;p.mouthDir=-1;}
-  if(p.mouth<0){p.mouth=0;p.mouthDir=1;}
-
-  // eat dots at center
-  if(atTileCenter(p)){
+    // Eat whatever is on the tile we just centered on.
     const cc=p.c, rr=p.r;
     if(dots[rr] && dots[rr][cc]===1){ dots[rr][cc]=0; score+=10; totalDots--; updateHUD(); }
     else if(dots[rr] && dots[rr][cc]===2){ dots[rr][cc]=0; score+=50; totalDots--; activateFright(); updateHUD(); }
     if(totalDots<=0){ winLevel(); }
   }
+
+  // mouth animation (runs every frame)
+  p.mouth += 0.18*p.mouthDir;
+  if(p.mouth>1){p.mouth=1;p.mouthDir=-1;}
+  if(p.mouth<0){p.mouth=0;p.mouthDir=1;}
 }
 
 function activateFright(){
@@ -598,16 +619,14 @@ function moveGhost(g){
     }
   }
 
-  if(atTileCenter(g)){
-    g.c=wrapCol(Math.round(g.x)); g.r=Math.round(g.y);
-    g.x=g.c; g.y=g.r;
-
+  const reached = advance(g, speed);
+  if(reached){
     // eaten ghost reached home -> revive
     if(g.mode==='eaten' && g.c===houseSlots[0].c && g.r===houseSlots[0].r){
       g.mode = (frightTimer>0)?'frightened':MODE_SCHEDULE[modeIndex].mode;
     }
 
-    // choose direction at intersections
+    // choose direction at the tile center
     const target = ghostTarget(g);
     const options=[];
     for(const dir of ['up','left','down','right']){
@@ -630,11 +649,6 @@ function moveGhost(g){
     }
     g.dir=chosen||g.dir;
   }
-  const d=DIRS[g.dir];
-  g.x += d.x*speed;
-  g.y += d.y*speed;
-  if(g.x < -0.5){ g.x = COLS-0.5; g.c=COLS-1; }
-  else if(g.x > COLS-0.5){ g.x = -0.5; g.c=0; }
 }
 
 function collideGhosts(){
