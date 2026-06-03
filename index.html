@@ -499,22 +499,40 @@ function canMove(c,r,dir,ghostMode){
 // turn/AI decision there. Speed-independent (no fragile float epsilons) and
 // handles horizontal tunnel wrap. This replaces the old atTileCenter() check,
 // which compared position to a stale cell index and almost never fired.
-function advance(p, speed){
+function advance(p, speed, ghostMode){
   const d = DIRS[p.dir];
   if(d.x===0 && d.y===0) return true; // stopped: re-evaluate every frame
   let reached = false;
   if(d.x!==0){
+    const row = Math.round(p.y);
+    const curC = d.x>0 ? Math.floor(p.x+1e-9) : Math.ceil(p.x-1e-9); // tile we're leaving
+    const nextC = curC + d.x;                                        // tile we'd enter
+    // HARD WALL GUARD: never step into a solid tile. If blocked, stop dead
+    // on the current tile center and let the caller turn or halt.
+    const open = ghostMode ? !isWallForGhost(wrapCol(nextC), row) : !isWall(wrapCol(nextC), row);
+    if(!open){
+      p.x = curC; p.y = row;
+      p.c = wrapCol(curC); p.r = row;
+      return true;
+    }
     let after = p.x + d.x*speed;
-    const nextC = d.x>0 ? Math.floor(p.x+1e-9)+1 : Math.ceil(p.x-1e-9)-1;
     if((d.x>0 && after>=nextC) || (d.x<0 && after<=nextC)){ after = nextC; reached = true; }
     p.x = after;
-    if(reached) p.y = Math.round(p.y);
+    if(reached) p.y = row;
   } else {
+    const col = Math.round(p.x);
+    const curR = d.y>0 ? Math.floor(p.y+1e-9) : Math.ceil(p.y-1e-9);
+    const nextR = curR + d.y;
+    const open = ghostMode ? !isWallForGhost(wrapCol(col), nextR) : !isWall(wrapCol(col), nextR);
+    if(!open){
+      p.y = curR; p.x = col;
+      p.c = wrapCol(col); p.r = curR;
+      return true;
+    }
     let after = p.y + d.y*speed;
-    const nextC = d.y>0 ? Math.floor(p.y+1e-9)+1 : Math.ceil(p.y-1e-9)-1;
-    if((d.y>0 && after>=nextC) || (d.y<0 && after<=nextC)){ after = nextC; reached = true; }
+    if((d.y>0 && after>=nextR) || (d.y<0 && after<=nextR)){ after = nextR; reached = true; }
     p.y = after;
-    if(reached) p.x = Math.round(p.x);
+    if(reached) p.x = col;
   }
   if(reached){
     // Arrived at an integer tile center; resolve tunnel wrap on the x axis.
@@ -529,7 +547,7 @@ function advance(p, speed){
 function movePlayer(){
   const p=player;
   // Move along the grid. reached === true when we land on a tile center.
-  const reached = advance(p, SPEED);
+  const reached = advance(p, SPEED, false);
   if(reached){
     // Apply the buffered direction as soon as that turn becomes possible.
     // p.want persists until then, so a key pressed before reaching a junction
@@ -619,7 +637,7 @@ function moveGhost(g){
     }
   }
 
-  const reached = advance(g, speed);
+  const reached = advance(g, speed, true);
   if(reached){
     // eaten ghost reached home -> revive
     if(g.mode==='eaten' && g.c===houseSlots[0].c && g.r===houseSlots[0].r){
